@@ -130,7 +130,7 @@ function logActivity(type, message, icon = '📝', username = null) {
 // Vercel's writable filesystem is temporary. Persist small images in Vercel Blob.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 4 * 1024 * 1024 },
+  limits: { fileSize: 3.5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowedTypes = /jpeg|jpg|png|gif|webp|heic|bmp/;
     const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
