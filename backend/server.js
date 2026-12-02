@@ -367,6 +367,8 @@ app.post("/api/auth/register", (req, res, next) => {
     });
     if (authError) throw authError;
     authUserId = authData.user.id;
+    const { data: signedIn, error: signInError } = await supabaseAuth.auth.signInWithPassword({ email: email.trim(), password });
+    if (signInError || !signedIn.session) throw signInError || new Error("Could not sign in after registration");
     const connection = await db.promise().getConnection();
     try {
       await connection.beginTransaction();
@@ -376,6 +378,7 @@ app.post("/api/auth/register", (req, res, next) => {
       );
       await connection.query("INSERT INTO roommates (name, photo, user_id) VALUES (?, ?, ?)", [fullName || username.trim(), photo, created.insertId]);
       await connection.commit();
+      setAuthCookies(res, signedIn.session);
       logActivity("user", `New user "${username.trim()}" registered and added as roommate`, "👤", username.trim());
       return res.status(201).json({ message: "Registration successful. You can now sign in.", user: { id: created.insertId, username: username.trim(), email: email.trim(), fullName: fullName || null, photo } });
     } catch (error) {
