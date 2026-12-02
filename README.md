@@ -132,7 +132,7 @@ This branch adds a Vercel deployment path while retaining the existing Amazon Li
 
 ### Important deployment constraints
 
-- Uploads are limited to 4 MB per image in this initial implementation because Vercel Functions have request-body limits. Resize large phone photos before uploading.
+- Uploads are limited to 3.5 MB per image in this initial implementation because Vercel Functions have request-body limits. Resize large phone photos before uploading.
 - Images are public to anyone who has their Blob URL. Do not upload private or sensitive documents.
 - The MySQL session store creates a user_sessions table automatically. Keep it in the same database and do not delete it while users are signed in.
 - Use a database provider that allows inbound connections from Vercel and supports MySQL/TLS. Configure network access controls according to its documentation.
