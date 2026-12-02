@@ -101,3 +101,46 @@ The deployment script is intended for a fresh Amazon Linux 2023 server. If you a
 ## HTTPS
 
 After DNS points to the server, add TLS using Certbot/Let's Encrypt and change the Nginx configuration to redirect HTTP to HTTPS. The backend session cookie can then be configured with `secure: true`.
+
+## Vercel deployment (Hobby/free-tier starting point)
+
+This branch adds a Vercel deployment path while retaining the existing Amazon Linux deployment files. Deploy the vercel-deployment branch as a separate Vercel project first; do not merge it into main until the preview has been tested.
+
+### Architecture
+
+- Static HTML/CSS/JavaScript is served from frontend/.
+- api/[...path].js forwards API requests to the Express application.
+- A hosted MySQL-compatible database stores application data and persistent login sessions.
+- Vercel Blob stores uploaded profile, roommate, completion and receipt images. The configured store must be Public because the current app displays image URLs directly.
+- Telegram notifications are sent directly to the Telegram Bot API. Telegram is optional.
+
+### Required setup
+
+1. Create a hosted MySQL-compatible database (the existing SQL uses MySQL syntax). Import database/schema.sql into a new, empty database. The schema contains structure only; it does not contain existing users or application records.
+2. Create a Public Vercel Blob store in the same Vercel project.
+3. In Vercel, import Rayo-DeLuz/Poomaram and select the vercel-deployment branch. Keep the project root directory set to the repository root.
+4. Add these Environment Variables for Preview and Production as appropriate:
+   - DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
+   - DB_SSL=true if required by the database provider
+   - SESSION_SECRET — a long random secret
+   - BLOB_READ_WRITE_TOKEN — normally added when the Blob store is connected
+   - BOOTSTRAP_ADMIN_SECRET — a separate, temporary high-entropy secret
+   - Optional: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
+   - Keep PUBLIC_REGISTRATION_ENABLED=false (or unset).
+5. Deploy. Open /setup.html, enter the temporary bootstrap secret and create the first administrator. The endpoint refuses to create an administrator if any user already exists. Then remove BOOTSTRAP_ADMIN_SECRET from Vercel and redeploy.
+6. Sign in at /login.html. Add additional users through the app's admin functions; public registration remains disabled.
+
+### Important deployment constraints
+
+- Uploads are limited to 4 MB per image in this initial implementation because Vercel Functions have request-body limits. Resize large phone photos before uploading.
+- Images are public to anyone who has their Blob URL. Do not upload private or sensitive documents.
+- The MySQL session store creates a user_sessions table automatically. Keep it in the same database and do not delete it while users are signed in.
+- Use a database provider that allows inbound connections from Vercel and supports MySQL/TLS. Configure network access controls according to its documentation.
+- Vercel Hobby and storage free allowances have usage limits; check current Vercel pricing and usage pages before relying on it for sustained traffic.
+- The Vercel deployment does not use the old local uploads/ folder or the Telegram notifier microservice.
+- Existing local-upload filenames in old database rows are not migrated by this change. New uploads are saved as Blob URLs.
+- The database schema is not automatically imported by Vercel. Import it manually before the first deployment test.
+
+### Local development
+
+The backend remains runnable with node backend/server.js. Install root dependencies with npm install, configure environment variables, and ensure the database is reachable. For local image uploads, configure a Blob store as well.
