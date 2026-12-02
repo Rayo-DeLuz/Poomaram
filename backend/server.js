@@ -8,7 +8,6 @@ const crypto = require("crypto");
 
 const app = express();
 
-// ================= TELEGRAM NOTIFIER CONFIGURATION =================
 // ================= SUPABASE + POSTGRES CONFIGURATION =================
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ limit: "1mb", extended: true }));
@@ -846,7 +845,7 @@ app.get("/api/activities", requireAuth, (req, res) => {
 // Get users list
 app.get("/api/users", requireAuth, (req, res) => {
   db.query(
-    "SELECT id, username, email, full_name, photo FROM users WHERE is_active = 1 ORDER BY COALESCE(full_name, username)",
+    "SELECT id, username, email, full_name, photo FROM users WHERE is_active = TRUE ORDER BY COALESCE(full_name, username)",
     (err, result) => {
       if (err) {
         console.error("GET /api/users error:", err);
