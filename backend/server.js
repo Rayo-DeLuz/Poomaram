@@ -1,12 +1,10 @@
 require('dotenv').config();
 const express = require("express");
-const mysql = require("mysql2");
+const { createPool } = require("./postgres-compat");
+const { createClient } = require("@supabase/supabase-js");
 const multer = require("multer");
 const path = require("path");
-const bcrypt = require("bcrypt");
-const session = require("express-session");
 const crypto = require("crypto");
-const { put } = require("@vercel/blob");
 
 const app = express();
 
@@ -15,68 +13,95 @@ const app = express();
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
-// ================= DB CONNECTION =================
-const db = mysql.createPool({
-  host: process.env.DB_HOST || "127.0.0.1",
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || "root",
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME || "taskdb",
-  waitForConnections: true,
-  connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 3),
-  queueLimit: 0,
-  ssl: process.env.DB_SSL === "true" ? {} : undefined
-});
+// ================= SUPABASE + POSTGRES CONFIGURATION =================
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
-const MySQLStore = require("express-mysql-session")(session);
-const sessionStore = new MySQLStore({
-  host: process.env.DB_HOST || "127.0.0.1",
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || "root",
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME || "taskdb",
-  ssl: process.env.DB_SSL === "true" ? {} : undefined,
-  connectionLimit: 2,
-  clearExpired: true,
-  checkExpirationInterval: 15 * 60 * 1000,
-  expiration: 24 * 60 * 60 * 1000,
-  createDatabaseTable: true,
-  schema: { tableName: "user_sessions" }
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceKey) {
+  console.warn("Supabase environment variables are incomplete; API requests will fail until configured.");
+}
+const supabase = createClient(supabaseUrl || "https://invalid.supabase.co", supabaseServiceKey || "missing-service-key", {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
 });
+const supabaseAuth = createClient(supabaseUrl || "https://invalid.supabase.co", supabaseAnonKey || "missing-anon-key", {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+});
+const db = createPool();
 
 app.set("trust proxy", 1);
-const sessionMiddleware = session({
-  store: sessionStore,
-  secret: process.env.SESSION_SECRET,
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    secure: process.env.NODE_ENV === "production",
-    httpOnly: true,
-    maxAge: 24 * 60 * 60 * 1000,
-    sameSite: "lax",
-    path: "/"
-  },
-  name: "taskmanager.sid"
-});
+const cookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax",
+  path: "/"
+};
+function setAuthCookies(res, session) {
+  res.cookie("poomaram-access", session.access_token, { ...cookieOptions, maxAge: session.expires_in * 1000 });
+  res.cookie("poomaram-refresh", session.refresh_token, { ...cookieOptions, maxAge: 30 * 24 * 60 * 60 * 1000 });
+}
+function clearAuthCookies(res) {
+  res.clearCookie("poomaram-access", cookieOptions);
+  res.clearCookie("poomaram-refresh", cookieOptions);
+}
+function readCookie(req, name) {
+  const raw = req.headers.cookie || "";
+  const entry = raw.split(";").map(value => value.trim()).find(value => value.startsWith(name + "="));
+  return entry ? decodeURIComponent(entry.slice(name.length + 1)) : null;
+}
 
-// Wait until express-mysql-session has created/checked its table before serving requests.
-const sessionStoreReady = sessionStore.onReady();
-app.use((req, res, next) => {
-  sessionStoreReady
-    .then(() => sessionMiddleware(req, res, next))
-    .catch((error) => {
-      console.error("Session store is unavailable:", error);
-      if (!res.headersSent) res.status(503).json({ error: "Session storage is temporarily unavailable" });
-    });
-});
-
-db.getConnection((err, connection) => {
-  if (err) {
-    console.error("DB pool error:", err);
-  } else {
-    console.log("MySQL Connected ✅");
-    connection.release();
+// Supabase Auth validates the HTTP-only access token. The legacy numeric profile ID
+// remains the app's internal identifier for task, roommate and expense relationships.
+app.use(async (req, res, next) => {
+  req.session = {
+    userId: null,
+    username: null,
+    role: null,
+    destroy(callback) {
+      clearAuthCookies(res);
+      this.userId = null;
+      this.username = null;
+      this.role = null;
+      if (callback) callback(null);
+    }
+  };
+  let accessToken = readCookie(req, "poomaram-access");
+  const refreshToken = readCookie(req, "poomaram-refresh");
+  try {
+    let authUser = null;
+    if (accessToken) {
+      const { data, error } = await supabase.auth.getUser(accessToken);
+      if (!error) authUser = data.user;
+    }
+    if (!authUser && refreshToken) {
+      const { data, error } = await supabaseAuth.auth.refreshSession({ refresh_token: refreshToken });
+      if (!error && data.session) {
+        setAuthCookies(res, data.session);
+        accessToken = data.session.access_token;
+        authUser = data.user;
+      }
+    }
+    if (authUser) {
+      const [profiles] = await db.promise().query(
+        "SELECT id, username, role, is_active FROM users WHERE auth_user_id = ? LIMIT 1",
+        [authUser.id]
+      );
+      const profile = profiles[0];
+      if (profile && profile.is_active) {
+        req.session.userId = profile.id;
+        req.session.username = profile.username;
+        req.session.role = profile.role;
+      } else {
+        clearAuthCookies(res);
+      }
+    }
+    next();
+  } catch (error) {
+    console.error("Supabase authentication middleware error:", error.message);
+    if (req.path.startsWith("/api/")) return res.status(503).json({ error: "Authentication service temporarily unavailable" });
+    next();
   }
 });
 
@@ -127,10 +152,10 @@ function logActivity(type, message, icon = '📝', username = null) {
 }
 
 // ================= FILE UPLOAD =================
-// Vercel's writable filesystem is temporary. Persist small images in Vercel Blob.
+// Store uploaded images in Supabase Storage; Vercel's filesystem is ephemeral.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 3.5 * 1024 * 1024 },
+  limits: { fileSize: 3 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowedTypes = /jpeg|jpg|png|gif|webp|heic|bmp/;
     const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
@@ -148,21 +173,21 @@ function uploadToBlob(fieldName) {
         .json({ error: error.message || "Upload failed" });
       if (!req.file) return next();
       try {
-        if (!process.env.BLOB_READ_WRITE_TOKEN) {
-          return res.status(503).json({ error: "Image storage is not configured. Set BLOB_READ_WRITE_TOKEN." });
-        }
+        const bucket = process.env.SUPABASE_STORAGE_BUCKET || "poomaram-uploads";
         const safeName = path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_");
-        const blob = await put(`poomaram/${Date.now()}-${crypto.randomBytes(6).toString("hex")}-${safeName}`, req.file.buffer, {
-          access: "public",
-          token: process.env.BLOB_READ_WRITE_TOKEN,
-          contentType: req.file.mimetype
+        const objectPath = `uploads/${Date.now()}-${crypto.randomBytes(6).toString("hex")}-${safeName}`;
+        const { error: storageError } = await supabase.storage.from(bucket).upload(objectPath, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: false
         });
-        req.file.filename = blob.url;
-        req.file.path = blob.url;
+        if (storageError) throw storageError;
+        const { data } = supabase.storage.from(bucket).getPublicUrl(objectPath);
+        req.file.filename = data.publicUrl;
+        req.file.path = data.publicUrl;
         next();
       } catch (uploadError) {
-        console.error("Blob upload failed:", uploadError);
-        res.status(500).json({ error: "Could not store uploaded image" });
+        console.error("Supabase Storage upload failed:", uploadError);
+        res.status(500).json({ error: "Could not store uploaded image. Check the Supabase Storage bucket configuration." });
       }
     });
   };
@@ -270,7 +295,7 @@ const deleteEntityWithAssignments = (config) => {
 
 // ================= AUTHENTICATION ROUTES =================
 
-// One-time administrator bootstrap. Requires a high-entropy BOOTSTRAP_ADMIN_SECRET.
+// One-time administrator bootstrap using Supabase Auth.
 app.post("/api/setup/bootstrap-admin", async (req, res) => {
   const configuredSecret = process.env.BOOTSTRAP_ADMIN_SECRET;
   const suppliedSecret = (req.get("authorization") || "").replace(/^Bearer\s+/i, "");
@@ -280,210 +305,87 @@ app.post("/api/setup/bootstrap-admin", async (req, res) => {
   if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
     return res.status(401).json({ error: "Invalid setup secret" });
   }
-
   const { username, email, password, fullName } = req.body || {};
   if (!username || !email || !password || username.length < 3 || password.length < 12) {
     return res.status(400).json({ error: "Provide a username, valid email and password of at least 12 characters." });
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return res.status(400).json({ error: "Invalid email address" });
-  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "Invalid email address" });
 
+  let authUserId = null;
   let connection;
-  let lockAcquired = false;
   try {
+    const [existing] = await db.promise().query("SELECT id FROM users LIMIT 1");
+    if (existing.length) return res.status(409).json({ error: "An account already exists. Bootstrap can only run once." });
+
+    const { data: createdAuth, error: authError } = await supabase.auth.admin.createUser({
+      email, password, email_confirm: true, user_metadata: { username, full_name: fullName || username }
+    });
+    if (authError) throw authError;
+    authUserId = createdAuth.user.id;
+
     connection = await db.promise().getConnection();
-    const [locks] = await connection.query("SELECT GET_LOCK(?, 10) AS acquired", ["poomaram-admin-bootstrap"]);
-    lockAcquired = locks[0].acquired === 1;
-    if (!lockAcquired) return res.status(503).json({ error: "Could not acquire setup lock; retry shortly." });
-
-    const [users] = await connection.query("SELECT id FROM users LIMIT 1");
-    if (users.length) return res.status(409).json({ error: "An account already exists. Bootstrap can only run once." });
-
-    const passwordHash = await bcrypt.hash(password, 12);
     await connection.beginTransaction();
+    await connection.query("LOCK TABLE users IN EXCLUSIVE MODE");
+    const [users] = await connection.query("SELECT id FROM users LIMIT 1");
+    if (users.length) {
+      await connection.rollback();
+      await supabase.auth.admin.deleteUser(authUserId);
+      return res.status(409).json({ error: "An account already exists. Bootstrap can only run once." });
+    }
     const [created] = await connection.query(
-      "INSERT INTO users (username, email, password_hash, full_name, role) VALUES (?, ?, ?, ?, 'admin')",
-      [username, email, passwordHash, fullName || null]
+      "INSERT INTO users (username, email, password_hash, full_name, role, auth_user_id) VALUES (?, ?, NULL, ?, 'admin', ?)",
+      [username, email, fullName || null, authUserId]
     );
-    await connection.query(
-      "INSERT INTO roommates (name, photo, user_id) VALUES (?, NULL, ?)",
-      [fullName || username, created.insertId]
-    );
+    await connection.query("INSERT INTO roommates (name, photo, user_id) VALUES (?, NULL, ?)", [fullName || username, created.insertId]);
     await connection.commit();
-    return res.status(201).json({ message: "Administrator created. Sign in using your new account." });
+    return res.status(201).json({ message: "Administrator created with Supabase Auth. Sign in using your new account." });
   } catch (error) {
-    if (connection) {
-      try { await connection.rollback(); } catch (_) {}
-    }
+    if (connection) { try { await connection.rollback(); } catch (_) {} }
+    if (authUserId) { try { await supabase.auth.admin.deleteUser(authUserId); } catch (_) {} }
     console.error("Administrator bootstrap failed:", error);
-    return res.status(500).json({ error: "Administrator setup failed" });
+    return res.status(500).json({ error: "Administrator setup failed", details: error.message });
   } finally {
-    if (connection) {
-      if (lockAcquired) {
-        try { await connection.query("SELECT RELEASE_LOCK(?)", ["poomaram-admin-bootstrap"]); } catch (_) {}
-      }
-      connection.release();
-    }
+    if (connection) connection.release();
   }
 });
 
-// Register new user
-app.post("/api/auth/register", (req, res, next) => {
+// Public registration remains disabled by default. New accounts are created by the administrator.
+app.post("/api/auth/register", (req, res) => {
   if (process.env.PUBLIC_REGISTRATION_ENABLED !== "true") {
     return res.status(403).json({ error: "Public registration is disabled. Ask the administrator to create your account." });
   }
-  next();
-}, uploadToBlob("photo"), async (req, res) => {
-  const { username, email, password, fullName } = req.body;
-  const photo = req.file ? req.file.filename : null;
-
-  // Validate input
-  if (!username || !email || !password) {
-    return res.status(400).json({ error: "Username, email, and password are required" });
-  }
-
-  if (username.length < 3) {
-    return res.status(400).json({ error: "Username must be at least 3 characters" });
-  }
-
-  if (password.length < 6) {
-    return res.status(400).json({ error: "Password must be at least 6 characters" });
-  }
-
-  // Email validation
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email)) {
-    return res.status(400).json({ error: "Invalid email format" });
-  }
-
-  try {
-    // Check if user already exists
-    const [existingUsers] = await db.promise().query(
-      "SELECT id FROM users WHERE username = ? OR email = ?",
-      [username, email]
-    );
-
-    if (existingUsers.length > 0) {
-      return res.status(409).json({ error: "Username or email already exists" });
-    }
-
-    // Hash password
-    const saltRounds = 10;
-    const passwordHash = await bcrypt.hash(password, saltRounds);
-
-    // Insert new user
-    const [result] = await db.promise().query(
-      "INSERT INTO users (username, email, password_hash, full_name, photo) VALUES (?, ?, ?, ?, ?)",
-      [username, email, passwordHash, fullName || null, photo]
-    );
-
-    const userId = result.insertId;
-    const displayName = fullName || username;
-
-    // Automatically add user to roommates table with user_id link
-    await db.promise().query(
-      "INSERT INTO roommates (name, photo, user_id) VALUES (?, ?, ?)",
-      [displayName, photo, userId]
-    );
-
-    // Create session
-    req.session.userId = userId;
-    req.session.username = username;
-
-    logActivity('user', `New user "${username}" registered and added as roommate`, '👤', username);
-
-    res.json({
-      message: "Registration successful",
-      user: {
-        id: userId,
-        username: username,
-        email: email,
-        fullName: fullName || null,
-        photo: photo
-      }
-    });
-  } catch (err) {
-    console.error("Registration error:", err);
-    res.status(500).json({ error: "Registration failed", details: err.message });
-  }
+  return res.status(501).json({ error: "Public registration has not been enabled for this Supabase deployment. Ask the administrator to create the account." });
 });
 
-// Login
+// Login through Supabase Auth. Username or email can be entered.
 app.post("/api/auth/login", async (req, res) => {
-  const { username, password } = req.body;
-
-  if (!username || !password) {
-    return res.status(400).json({ error: "Username and password are required" });
-  }
-
+  const { username, password } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "Username and password are required" });
   try {
-    // Find user
-    const [users] = await db.promise().query(
-      "SELECT id, username, email, password_hash, full_name, is_active, role FROM users WHERE username = ? OR email = ?",
+    const [profiles] = await db.promise().query(
+      "SELECT id, username, email, full_name, role, is_active FROM users WHERE username = ? OR email = ? LIMIT 1",
       [username, username]
     );
-
-    if (users.length === 0) {
-      return res.status(401).json({ error: "Invalid username or password" });
-    }
-
-    const user = users[0];
-
-    if (!user.is_active) {
-      return res.status(403).json({ error: "Account is disabled" });
-    }
-
-    // Verify password
-    const passwordMatch = await bcrypt.compare(password, user.password_hash);
-
-    if (!passwordMatch) {
-      return res.status(401).json({ error: "Invalid username or password" });
-    }
-
-    // Update last login
-    await db.promise().query(
-      "UPDATE users SET last_login = NOW() WHERE id = ?",
-      [user.id]
-    );
-
-    // Create session
-    req.session.userId = user.id;
-    req.session.username = user.username;
-    req.session.role = user.role;
-
-    logActivity('user', `Logged in`, '🔐', user.username);
-
-    res.json({
-      message: "Login successful",
-      user: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        fullName: user.full_name,
-        role: user.role
-      }
-    });
+    if (!profiles.length) return res.status(401).json({ error: "Invalid username or password" });
+    const user = profiles[0];
+    if (!user.is_active) return res.status(403).json({ error: "Account is disabled" });
+    const { data, error } = await supabaseAuth.auth.signInWithPassword({ email: user.email, password });
+    if (error || !data.session) return res.status(401).json({ error: "Invalid username or password" });
+    setAuthCookies(res, data.session);
+    await db.promise().query("UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?", [user.id]);
+    logActivity("user", "Logged in", "🔐", user.username);
+    res.json({ message: "Login successful", user: { id: user.id, username: user.username, email: user.email, fullName: user.full_name, role: user.role } });
   } catch (err) {
     console.error("Login error:", err);
     res.status(500).json({ error: "Login failed", details: err.message });
   }
 });
 
-// Logout
+// Logout clears the Supabase Auth cookies.
 app.post("/api/auth/logout", (req, res) => {
   const username = req.session.username;
-  
-  req.session.destroy((err) => {
-    if (err) {
-      console.error("Logout error:", err);
-      return res.status(500).json({ error: "Logout failed" });
-    }
-    
-    if (username) {
-      logActivity('user', `Logged out`, '👋', username);
-    }
-    
+  req.session.destroy(() => {
+    if (username) logActivity("user", "Logged out", "👋", username);
     res.json({ message: "Logout successful" });
   });
 });
@@ -519,48 +421,19 @@ app.get("/api/auth/status", (req, res) => {
 
 // ================= ADMIN USER MANAGEMENT =================
 
-// Reset user password (Admin only)
+// Reset a user's Supabase Auth password (Admin only).
 app.post("/api/admin/reset-password", requireAdmin, async (req, res) => {
-  const { userId, newPassword } = req.body;
-
-  // Validate input
-  if (!userId || !newPassword) {
-    return res.status(400).json({ error: "User ID and new password are required" });
-  }
-
-  if (newPassword.length < 6) {
-    return res.status(400).json({ error: "Password must be at least 6 characters" });
-  }
-
+  const { userId, newPassword } = req.body || {};
+  if (!userId || !newPassword) return res.status(400).json({ error: "User ID and new password are required" });
+  if (newPassword.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
   try {
-    // Check if user exists
-    const [users] = await db.promise().query(
-      "SELECT id, username, email FROM users WHERE id = ?",
-      [userId]
-    );
-
-    if (users.length === 0) {
-      return res.status(404).json({ error: "User not found" });
-    }
-
-    const user = users[0];
-
-    // Hash new password
-    const saltRounds = 10;
-    const passwordHash = await bcrypt.hash(newPassword, saltRounds);
-
-    // Update password
-    await db.promise().query(
-      "UPDATE users SET password_hash = ? WHERE id = ?",
-      [passwordHash, userId]
-    );
-
-    logActivity('admin', `Reset password for user "${user.username}"`, '🔑', req.session.username);
-
-    res.json({
-      message: "Password reset successfully",
-      username: user.username
-    });
+    const [users] = await db.promise().query("SELECT id, username, auth_user_id FROM users WHERE id = ?", [userId]);
+    if (!users.length) return res.status(404).json({ error: "User not found" });
+    if (!users[0].auth_user_id) return res.status(409).json({ error: "This account has not been linked to Supabase Auth yet." });
+    const { error } = await supabase.auth.admin.updateUserById(users[0].auth_user_id, { password: newPassword });
+    if (error) throw error;
+    logActivity("admin", `Reset password for user "${users[0].username}"`, "🔑", req.session.username);
+    res.json({ message: "Password reset successfully", username: users[0].username });
   } catch (err) {
     console.error("Password reset error:", err);
     res.status(500).json({ error: "Failed to reset password", details: err.message });
