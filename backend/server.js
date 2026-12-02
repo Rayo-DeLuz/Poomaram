@@ -7,7 +7,7 @@ const path = require("path");
 const bcrypt = require("bcrypt");
 const session = require("express-session");
 const crypto = require("crypto");
-const http = require("http");
+const { put } = require("@vercel/blob");
 
 const app = express();
 
@@ -30,37 +30,47 @@ app.use(cors({
   exposedHeaders: ['set-cookie']
 }));
 
-// Session configuration
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'your-secret-key-change-in-production',
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    secure: false, // Set to true if using HTTPS
-    httpOnly: true,
-    maxAge: 24 * 60 * 60 * 1000, // 24 hours
-    sameSite: 'lax', // Allows cookies to be sent with same-site requests
-    path: '/'
-  },
-  name: 'taskmanager.sid' // Custom session name
-}));
-
-// Increase payload size limits
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use("/uploads", express.static("uploads"));
+// Vercel instances are ephemeral: keep request bodies small and store sessions in MySQL.
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
 // ================= DB CONNECTION =================
-//
 const db = mysql.createPool({
   host: process.env.DB_HOST || "127.0.0.1",
+  port: Number(process.env.DB_PORT || 3306),
   user: process.env.DB_USER || "root",
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME || "taskdb",
   waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0
+  connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 3),
+  queueLimit: 0,
+  ssl: process.env.DB_SSL === "true" ? {} : undefined
 });
+
+const MySQLStore = require("express-mysql-session")(session);
+const sessionStore = new MySQLStore({
+  clearExpired: true,
+  checkExpirationInterval: 15 * 60 * 1000,
+  expiration: 24 * 60 * 60 * 1000,
+  createDatabaseTable: true,
+  schema: { tableName: "user_sessions" }
+}, db);
+
+app.set("trust proxy", 1);
+app.use(session({
+  store: sessionStore,
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: process.env.NODE_ENV === "production",
+    httpOnly: true,
+    maxAge: 24 * 60 * 60 * 1000,
+    sameSite: "lax",
+    path: "/"
+  },
+  name: "taskmanager.sid"
+}));
 
 db.getConnection((err, connection) => {
   if (err) {
@@ -72,55 +82,27 @@ db.getConnection((err, connection) => {
 });
 
 // ================= TELEGRAM NOTIFICATION HELPER =================
-async function sendTelegramNotification(type, message, icon = '📝') {
-  if (!ENABLE_TELEGRAM) {
-    return; // Telegram notifications disabled
-  }
+async function sendTelegramNotification(type, message, icon = "📝") {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (process.env.ENABLE_TELEGRAM === "false" || !token || !chatId) return;
 
-  const postData = JSON.stringify({ type, message, icon });
-  
-  const url = new URL(TELEGRAM_NOTIFIER_URL);
-  const options = {
-    hostname: url.hostname,
-    port: url.port || 3001,
-    path: '/notify',
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    },
-    timeout: 5000, // 5 second timeout
-    family: 0 // Allow both IPv4 and IPv6
-  };
-
-  return new Promise((resolve) => {
-    const req = http.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        if (res.statusCode === 200) {
-          console.log(`📱 Telegram notification sent: ${type}`);
-        } else {
-          console.error(`⚠️  Telegram notification failed: ${res.statusCode}`);
-        }
-        resolve();
-      });
-    });
-
-    req.on('error', (error) => {
-      console.error('⚠️  Telegram notifier unreachable:', error.message);
-      resolve(); // Don't fail the main operation
-    });
-
-    req.on('timeout', () => {
-      req.destroy();
-      console.error('⚠️  Telegram notification timeout');
-      resolve();
-    });
-
-    req.write(postData);
-    req.end();
+  const timestamp = new Date().toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short"
   });
+  const text = `${icon} Activity Alert\n\nType: ${type}\nDetails: ${message}\nTime: ${timestamp}`;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true })
+    });
+    if (!response.ok) console.error("Telegram notification failed:", response.status);
+  } catch (error) {
+    console.error("Telegram notification error:", error.message);
+  }
 }
 
 // ================= ACTIVITY LOGGER =================
@@ -146,34 +128,46 @@ function logActivity(type, message, icon = '📝', username = null) {
 }
 
 // ================= FILE UPLOAD =================
-const storage = multer.diskStorage({
-  destination: "./uploads/",
-  filename: (req, file, cb) => {
-    cb(null, Date.now() + path.extname(file.originalname));
-  }
-});
-
+// Vercel's writable filesystem is temporary. Persist small images in Vercel Blob.
 const upload = multer({
-  storage,
-  limits: {
-    fileSize: 50 * 1024 * 1024 // 50MB limit
-  },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 4 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    // Accept images only
     const allowedTypes = /jpeg|jpg|png|gif|webp|heic|bmp/;
     const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
     const mimetype = allowedTypes.test(file.mimetype);
-    
-    if (mimetype && extname) {
-      return cb(null, true);
-    } else if (mimetype || extname) {
-      // If either matches, still accept (some browsers send wrong MIME types)
-      return cb(null, true);
-    } else {
-      cb(new Error('Only image files are allowed (jpeg, jpg, png, gif, webp, heic, bmp)'));
-    }
+    if (mimetype && extname) return cb(null, true);
+    if (mimetype || extname) return cb(null, true);
+    cb(new Error("Only image files are allowed (jpeg, jpg, png, gif, webp, heic, bmp)"));
   }
 });
+
+function uploadToBlob(fieldName) {
+  return (req, res, next) => {
+    upload.single(fieldName)(req, res, async (error) => {
+      if (error) return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400)
+        .json({ error: error.message || "Upload failed" });
+      if (!req.file) return next();
+      try {
+        if (!process.env.BLOB_READ_WRITE_TOKEN) {
+          return res.status(503).json({ error: "Image storage is not configured. Set BLOB_READ_WRITE_TOKEN." });
+        }
+        const safeName = path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_");
+        const blob = await put(`poomaram/${Date.now()}-${crypto.randomBytes(6).toString("hex")}-${safeName}`, req.file.buffer, {
+          access: "public",
+          token: process.env.BLOB_READ_WRITE_TOKEN,
+          contentType: req.file.mimetype
+        });
+        req.file.filename = blob.url;
+        req.file.path = blob.url;
+        next();
+      } catch (uploadError) {
+        console.error("Blob upload failed:", uploadError);
+        res.status(500).json({ error: "Could not store uploaded image" });
+      }
+    });
+  };
+}
 
 // ================= AUTHENTICATION MIDDLEWARE =================
 const requireAuth = (req, res, next) => {
@@ -277,8 +271,71 @@ const deleteEntityWithAssignments = (config) => {
 
 // ================= AUTHENTICATION ROUTES =================
 
+// One-time administrator bootstrap. Requires a high-entropy BOOTSTRAP_ADMIN_SECRET.
+app.post("/api/setup/bootstrap-admin", async (req, res) => {
+  const configuredSecret = process.env.BOOTSTRAP_ADMIN_SECRET;
+  const suppliedSecret = (req.get("authorization") || "").replace(/^Bearer\\s+/i, "");
+  if (!configuredSecret) return res.status(404).json({ error: "Setup endpoint is disabled" });
+  const expected = Buffer.from(configuredSecret);
+  const supplied = Buffer.from(suppliedSecret);
+  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
+    return res.status(401).json({ error: "Invalid setup secret" });
+  }
+
+  const { username, email, password, fullName } = req.body || {};
+  if (!username || !email || !password || username.length < 3 || password.length < 12) {
+    return res.status(400).json({ error: "Provide a username, valid email and password of at least 12 characters." });
+  }
+  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Invalid email address" });
+  }
+
+  let connection;
+  let lockAcquired = false;
+  try {
+    connection = await db.promise().getConnection();
+    const [locks] = await connection.query("SELECT GET_LOCK(?, 10) AS acquired", ["poomaram-admin-bootstrap"]);
+    lockAcquired = locks[0].acquired === 1;
+    if (!lockAcquired) return res.status(503).json({ error: "Could not acquire setup lock; retry shortly." });
+
+    const [users] = await connection.query("SELECT id FROM users LIMIT 1");
+    if (users.length) return res.status(409).json({ error: "An account already exists. Bootstrap can only run once." });
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    await connection.beginTransaction();
+    const [created] = await connection.query(
+      "INSERT INTO users (username, email, password_hash, full_name, role) VALUES (?, ?, ?, ?, 'admin')",
+      [username, email, passwordHash, fullName || null]
+    );
+    await connection.query(
+      "INSERT INTO roommates (name, photo, user_id) VALUES (?, NULL, ?)",
+      [fullName || username, created.insertId]
+    );
+    await connection.commit();
+    return res.status(201).json({ message: "Administrator created. Sign in using your new account." });
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (_) {}
+    }
+    console.error("Administrator bootstrap failed:", error);
+    return res.status(500).json({ error: "Administrator setup failed" });
+  } finally {
+    if (connection) {
+      if (lockAcquired) {
+        try { await connection.query("SELECT RELEASE_LOCK(?)", ["poomaram-admin-bootstrap"]); } catch (_) {}
+      }
+      connection.release();
+    }
+  }
+});
+
 // Register new user
-app.post("/api/auth/register", upload.single("photo"), async (req, res) => {
+app.post("/api/auth/register", (req, res, next) => {
+  if (process.env.PUBLIC_REGISTRATION_ENABLED !== "true") {
+    return res.status(403).json({ error: "Public registration is disabled. Ask the administrator to create your account." });
+  }
+  next();
+}, uploadToBlob("photo"), async (req, res) => {
   const { username, email, password, fullName } = req.body;
   const photo = req.file ? req.file.filename : null;
 
@@ -723,7 +780,7 @@ app.get("/api/roommates", requireAuth, (req, res) => {
 });
 
 // Add roommate
-app.post("/api/roommates", requireAuth, upload.single("photo"), (req, res) => {
+app.post("/api/roommates", requireAuth, uploadToBlob("photo"), (req, res) => {
   const { name } = req.body;
   const photo = req.file ? req.file.filename : null;
 
@@ -742,7 +799,7 @@ app.post("/api/roommates", requireAuth, upload.single("photo"), (req, res) => {
 });
 
 // Update roommate (Admin only)
-app.put("/api/roommates/:id", requireAdmin, upload.single("photo"), async (req, res) => {
+app.put("/api/roommates/:id", requireAdmin, uploadToBlob("photo"), async (req, res) => {
   const { id } = req.params;
   const { name } = req.body;
   const photo = req.file ? req.file.filename : null;
@@ -960,7 +1017,7 @@ app.post("/api/waste-bin", requireAuth, (req, res) => {
 // Complete a task
 app.post("/api/assignments/:id/complete", requireAuth, (req, res) => {
   // Handle multer upload with error handling
-  upload.single("photo")(req, res, (uploadErr) => {
+  uploadToBlob("photo")(req, res, (uploadErr) => {
     if (uploadErr) {
       console.error("File upload error:", uploadErr);
       if (uploadErr.code === 'LIMIT_FILE_SIZE') {
@@ -1443,7 +1500,7 @@ app.get("/api/expenses/groups/:id", requireAuth, (req, res) => {
 });
 
 // Add expense to group
-app.post("/api/expenses", requireAuth, upload.single("receipt"), (req, res) => {
+app.post("/api/expenses", requireAuth, uploadToBlob("receipt"), (req, res) => {
   const { groupId, description, amount, splitWith, splitType, customSplits } = req.body;
   
   // Use current date if not provided
@@ -2221,7 +2278,10 @@ app.get("/api/expenses/categories", requireAuth, (req, res) => {
 });
 
 
-// Start server
-app.listen(3000, () => {
-  console.log("Backend running on port 3000 🚀");
-});
+// Vercel imports this Express app as a serverless function.
+if (require.main === module) {
+  const port = Number(process.env.PORT || 3000);
+  app.listen(port, () => console.log(`Backend running on port ${port}`));
+}
+
+module.exports = app;
