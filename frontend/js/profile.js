@@ -1,4 +1,8 @@
 // Profile Page JavaScript
+function photoUrl(value) {
+    if (!value) return "";
+    return /^https?:\/\//i.test(value) ? value : `/uploads/${encodeURIComponent(value)}`;
+}
 class ProfileManager {
     constructor() {
         this.currentUser = null;
@@ -103,7 +107,7 @@ class ProfileManager {
 
         if (profileAvatar) {
             if (this.currentUser.photo) {
-                profileAvatar.innerHTML = `<img src="/uploads/${this.currentUser.photo}" alt="${this.currentUser.full_name || this.currentUser.username}">`;
+                profileAvatar.innerHTML = `<img src="${photoUrl(this.currentUser.photo)}" alt="${this.currentUser.full_name || this.currentUser.username}">`;
             } else {
                 const initial = (this.currentUser.full_name || this.currentUser.username)[0].toUpperCase();
                 profileAvatar.innerHTML = `<div class="profile-avatar-placeholder">${initial}</div>`;
