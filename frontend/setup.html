@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Initial administrator setup · Poomaram</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f3f4f6;font:15px system-ui,sans-serif;color:#20242c}
+    main{width:min(100%,460px);background:#fff;padding:30px;border-radius:16px;box-shadow:0 12px 36px #17203318}
+    h1{margin:0 0 8px;font-size:25px}p{color:#5e6675;line-height:1.5}
+    label{display:block;margin:16px 0 6px;font-weight:600}input{width:100%;padding:12px;border:1px solid #cbd1dc;border-radius:8px;font:inherit}
+    button{width:100%;margin-top:22px;padding:13px;border:0;border-radius:8px;background:#3949ab;color:#fff;font-weight:700;font:inherit;cursor:pointer}
+    button:disabled{opacity:.6;cursor:wait}#status{margin-top:16px;white-space:pre-wrap}
+    .note{font-size:13px;background:#f4f6fb;padding:12px;border-radius:8px}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Set up Poomaram</h1>
+  <p>Create the first administrator account using Supabase Auth. This page works only while the users table is empty and a valid bootstrap secret is configured.</p>
+  <form id="setup-form">
+    <label for="secret">One-time setup secret</label>
+    <input id="secret" type="password" autocomplete="off" required>
+    <label for="username">Username</label>
+    <input id="username" minlength="3" maxlength="255" required>
+    <label for="email">Email</label>
+    <input id="email" type="email" required>
+    <label for="fullName">Full name (optional)</label>
+    <input id="fullName" maxlength="255">
+    <label for="password">Password (at least 12 characters)</label>
+    <input id="password" type="password" minlength="12" autocomplete="new-password" required>
+    <button id="submit" type="submit">Create administrator</button>
+  </form>
+  <div id="status" role="status" aria-live="polite"></div>
+  <p class="note">Keep your setup secret private. After setup, remove BOOTSTRAP_ADMIN_SECRET from Vercel Environment Variables and redeploy. Do not share it in chat or commit it to GitHub.</p>
+</main>
+<script>
+document.getElementById("setup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("submit");
+  const status = document.getElementById("status");
+  button.disabled = true;
+  status.textContent = "Creating administrator…";
+  try {
+    const response = await fetch("/api/setup/bootstrap-admin", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + document.getElementById("secret").value
+      },
+      body: JSON.stringify({
+        username: document.getElementById("username").value.trim(),
+        email: document.getElementById("email").value.trim(),
+        fullName: document.getElementById("fullName").value.trim(),
+        password: document.getElementById("password").value
+      })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Setup failed");
+    status.textContent = result.message + "\nYou can now sign in.";
+    document.getElementById("setup-form").reset();
+    const link = document.createElement("a");
+    link.href = "/login.html";
+    link.textContent = "Go to login";
+    status.appendChild(document.createElement("br"));
+    status.appendChild(link);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
