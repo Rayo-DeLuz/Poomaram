@@ -231,7 +231,7 @@
 
             <div class="auth-tabs">
                 <button class="auth-tab active" data-tab="login">Login</button>
-               <!-- <button class="auth-tab" data-tab="register">Register</button> -->
+               <button class="auth-tab" data-tab="register">Register</button>
 	    </div>
             <div id="error-message" class="error-message"></div>
             <div id="success-message" class="success-message"></div>
@@ -274,7 +274,7 @@
                 <div class="form-group">
                     <label for="register-password">Password *</label>
                     <div class="password-toggle">
-                        <input type="password" id="register-password" required placeholder="Choose a password (min 6 characters)">
+                        <input type="password" id="register-password" required placeholder="Choose a password (min 8 characters)">
                         <button type="button" class="password-toggle-btn" onclick="togglePassword('register-password')">👁️</button>
                     </div>
                 </div>
@@ -427,7 +427,7 @@
                 return;
             }
 
-            if (password.length < 6) {
+            if (password.length < 8) {
                 showError('Password must be at least 6 characters');
                 return;
             }
