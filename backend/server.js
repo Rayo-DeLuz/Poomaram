@@ -345,12 +345,51 @@ app.post("/api/setup/bootstrap-admin", async (req, res) => {
   }
 });
 
-// Public registration remains disabled by default. New accounts are created by the administrator.
-app.post("/api/auth/register", (req, res) => {
+// Optional self-registration. Keep PUBLIC_REGISTRATION_ENABLED=false unless sign-ups are intended.
+app.post("/api/auth/register", (req, res, next) => {
   if (process.env.PUBLIC_REGISTRATION_ENABLED !== "true") {
-    return res.status(403).json({ error: "Public registration is disabled. Ask the administrator to create your account." });
+    return res.status(403).json({ error: "Public registration is disabled. Ask the administrator to enable sign-ups." });
   }
-  return res.status(501).json({ error: "Public registration has not been enabled for this Supabase deployment. Ask the administrator to create the account." });
+  next();
+}, uploadToBlob("photo"), async (req, res) => {
+  const { username, email, password, fullName } = req.body || {};
+  const photo = req.file ? req.file.filename : null;
+  if (!username || !email || !password || username.trim().length < 3 || password.length < 8) {
+    return res.status(400).json({ error: "Enter a username (at least 3 characters), valid email and password (at least 8 characters)." });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "Invalid email address" });
+  let authUserId = null;
+  try {
+    const [existing] = await db.promise().query("SELECT id FROM users WHERE username = ? OR email = ?", [username.trim(), email.trim()]);
+    if (existing.length) return res.status(409).json({ error: "Username or email already exists" });
+    const { data: authData, error: authError } = await supabase.auth.admin.createUser({
+      email: email.trim(), password, email_confirm: true,
+      user_metadata: { username: username.trim(), full_name: fullName || username.trim() }
+    });
+    if (authError) throw authError;
+    authUserId = authData.user.id;
+    const connection = await db.promise().getConnection();
+    try {
+      await connection.beginTransaction();
+      const [created] = await connection.query(
+        "INSERT INTO users (username, email, password_hash, full_name, photo, auth_user_id) VALUES (?, ?, NULL, ?, ?, ?)",
+        [username.trim(), email.trim(), fullName || null, photo, authUserId]
+      );
+      await connection.query("INSERT INTO roommates (name, photo, user_id) VALUES (?, ?, ?)", [fullName || username.trim(), photo, created.insertId]);
+      await connection.commit();
+      logActivity("user", `New user "${username.trim()}" registered and added as roommate`, "👤", username.trim());
+      return res.status(201).json({ message: "Registration successful. You can now sign in.", user: { id: created.insertId, username: username.trim(), email: email.trim(), fullName: fullName || null, photo } });
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  } catch (error) {
+    if (authUserId) { try { await supabase.auth.admin.deleteUser(authUserId); } catch (_) {} }
+    console.error("Registration error:", error);
+    return res.status(500).json({ error: "Registration failed", details: error.message });
+  }
 });
 
 // Login through Supabase Auth. Username or email can be entered.
