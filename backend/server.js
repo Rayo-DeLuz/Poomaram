@@ -9,10 +9,6 @@ const crypto = require("crypto");
 const app = express();
 
 // ================= TELEGRAM NOTIFIER CONFIGURATION =================
-// Vercel instances are ephemeral: keep request bodies small and store sessions in MySQL.
-app.use(express.json({ limit: "1mb" }));
-app.use(express.urlencoded({ limit: "1mb", extended: true }));
-
 // ================= SUPABASE + POSTGRES CONFIGURATION =================
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ limit: "1mb", extended: true }));
@@ -539,7 +535,7 @@ app.put("/api/tasks/:id", requireAdmin, async (req, res) => {
     if (assigneeId !== undefined) {
       if (assigneeId !== null && assigneeId !== "") {
         const [userRows] = await connection.query(
-          "SELECT id, COALESCE(full_name, username) AS name FROM users WHERE id = ? AND is_active = 1",
+          "SELECT id, COALESCE(full_name, username) AS name FROM users WHERE id = ? AND is_active = TRUE",
           [assigneeId]
         );
 
@@ -1001,7 +997,7 @@ app.post("/api/assign", requireAdmin, (req, res) => {
       SELECT u.id, u.username, r.id as roommate_id
       FROM users u
       INNER JOIN roommates r ON u.id = r.user_id
-      WHERE u.is_active = 1
+      WHERE u.is_active = TRUE
     `, (err2, users) => {
       if (err2) {
         console.error("POST /api/assign users lookup error:", err2);
@@ -2115,7 +2111,7 @@ app.put("/api/expenses/groups/:id/settle", requireAuth, (req, res) => {
           }
 
           db.query(
-            "UPDATE expense_groups SET is_settled = 1 WHERE id = ?",
+            "UPDATE expense_groups SET is_settled = TRUE WHERE id = ?",
             [id],
             (err) => {
               if (err) {
