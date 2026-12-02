@@ -11,8 +11,9 @@ A web app for shared households to manage chores, track accountability, and spli
 
 ## Tech Stack
 - **Frontend:** HTML, CSS, vanilla JavaScript
-- **Backend:** Node.js, Express, MySQL
-- **Notifications:** a Telegram notifier microservice
+- **Backend:** Node.js, Express, Supabase PostgreSQL and Supabase Auth
+- **Storage and authentication:** Supabase Storage and Supabase Auth
+- **Notifications:** Telegram Bot API (optional)
 - **Deployment:** nginx reverse proxy, MySQL in Docker, systemd services
 
 # Roommates — Cloneable Deployment
@@ -108,38 +109,44 @@ This branch adds a Vercel deployment path while retaining the existing Amazon Li
 
 ### Architecture
 
-- Static HTML/CSS/JavaScript is served from frontend/.
-- api/[...path].js forwards API requests to the Express application.
-- A hosted MySQL-compatible database stores application data and persistent login sessions.
-- Vercel Blob stores uploaded profile, roommate, completion and receipt images. The configured store must be Public because the current app displays image URLs directly.
+- Static HTML/CSS/JavaScript is served from `frontend/`.
+- `api/[...path].js` forwards API requests to the Express application.
+- Supabase PostgreSQL stores application data.
+- Supabase Auth handles email/password authentication. The app accepts either username or email at login; the backend resolves usernames to the account email before signing in.
+- Supabase Storage stores profile, roommate, completion and receipt images in the public `poomaram-uploads` bucket.
+- The Express backend uses the Supabase service-role key only on the server. Browser code must never receive this key.
 - Telegram notifications are sent directly to the Telegram Bot API. Telegram is optional.
 
 ### Required setup
 
-1. Create a hosted MySQL-compatible database (the existing SQL uses MySQL syntax). Import database/schema.sql into a new, empty database. The schema contains structure only; it does not contain existing users or application records.
-2. Create a Public Vercel Blob store in the same Vercel project.
-3. In Vercel, import Rayo-DeLuz/Poomaram and select the vercel-deployment branch. Keep the project root directory set to the repository root.
-4. Add these Environment Variables for Preview and Production as appropriate:
-   - DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
-   - DB_SSL=true if required by the database provider
-   - SESSION_SECRET — a long random secret
-   - BLOB_READ_WRITE_TOKEN — normally added when the Blob store is connected
-   - BOOTSTRAP_ADMIN_SECRET — a separate, temporary high-entropy secret
-   - Optional: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
-   - Keep PUBLIC_REGISTRATION_ENABLED=false (or unset).
-5. Deploy. Open /setup.html, enter the temporary bootstrap secret and create the first administrator. The endpoint refuses to create an administrator if any user already exists. Then remove BOOTSTRAP_ADMIN_SECRET from Vercel and redeploy.
-6. Sign in at /login.html. Add additional users through the app's admin functions; public registration remains disabled.
+1. Create a Supabase project.
+2. Open Supabase **SQL Editor**, create a new query, paste the full contents of `supabase/migrations/20261202000000_initial_schema.sql`, and run it. This creates the app's PostgreSQL tables, enables row-level security, and creates the public image bucket.
+3. In Supabase **Project Settings → API**, copy the Project URL, anon/publishable key, and service-role/secret key.
+4. In Supabase **Connect**, copy the PostgreSQL **Session Pooler** connection string. Use the session pooler host and port shown for your project; replace its password placeholder with your database password. Do not use a direct connection if your Vercel deployment cannot reach it.
+5. In Vercel, import `Rayo-DeLuz/Poomaram` and select the `vercel-deployment` branch. Keep the project root directory set to the repository root.
+6. Add these Environment Variables for Preview and Production:
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY` — secret; server-side only
+   - `SUPABASE_DB_URL` — Session Pooler connection string
+   - `SUPABASE_DB_SSL=true`
+   - `BOOTSTRAP_ADMIN_SECRET` — temporary, high-entropy setup secret
+   - `SUPABASE_STORAGE_BUCKET=poomaram-uploads`
+   - Optional: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
+   - Keep `PUBLIC_REGISTRATION_ENABLED=false`.
+7. Deploy. Open `/setup.html`, enter the temporary bootstrap secret, and create the first administrator. The endpoint refuses to create an administrator if a user already exists.
+8. After the administrator is created, remove `BOOTSTRAP_ADMIN_SECRET` from Vercel Environment Variables and redeploy. Sign in at `/login.html`.
 
 ### Important deployment constraints
 
-- Uploads are limited to 3.5 MB per image in this initial implementation because Vercel Functions have request-body limits. Resize large phone photos before uploading.
-- Images are public to anyone who has their Blob URL. Do not upload private or sensitive documents.
-- The MySQL session store creates a user_sessions table automatically. Keep it in the same database and do not delete it while users are signed in.
-- Use a database provider that allows inbound connections from Vercel and supports MySQL/TLS. Configure network access controls according to its documentation.
-- Vercel Hobby and storage free allowances have usage limits; check current Vercel pricing and usage pages before relying on it for sustained traffic.
-- The Vercel deployment does not use the old local uploads/ folder or the Telegram notifier microservice.
-- Existing local-upload filenames in old database rows are not migrated by this change. New uploads are saved as Blob URLs.
-- The database schema is not automatically imported by Vercel. Import it manually before the first deployment test.
+- This branch creates a **new Supabase schema**. It does not automatically copy existing MySQL users, tasks, assignments, expenses or history. Existing records need a separate export/import and account-linking migration before switching production traffic.
+- Existing passwords are not copied into Supabase Auth. Create fresh Supabase Auth accounts or use a controlled account migration; never copy password hashes into browser code.
+- Image uploads are limited to 3 MB per file in this deployment. Images are publicly readable because the app renders public image URLs. Do not upload private or sensitive documents.
+- Keep `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_DB_URL` secret. Never put either in frontend JavaScript or a public repository.
+- The app's API accesses PostgreSQL using the server-side service role. RLS is enabled on application tables so the public anon key cannot read them directly.
+- Vercel and Supabase free tiers have usage and inactivity limits. Review current plan limits before relying on the app for sustained use.
+- The Vercel deployment does not use the old local `uploads/` folder, MySQL server, MySQL session store, Vercel Blob, or the Telegram notifier microservice.
+- Run the SQL migration before the first deployment test; Vercel does not import it automatically.
 
 ### Local development
 
