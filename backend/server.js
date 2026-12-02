@@ -30,15 +30,22 @@ const db = mysql.createPool({
 
 const MySQLStore = require("express-mysql-session")(session);
 const sessionStore = new MySQLStore({
+  host: process.env.DB_HOST || "127.0.0.1",
+  port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER || "root",
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME || "taskdb",
+  ssl: process.env.DB_SSL === "true" ? {} : undefined,
+  connectionLimit: 2,
   clearExpired: true,
   checkExpirationInterval: 15 * 60 * 1000,
   expiration: 24 * 60 * 60 * 1000,
   createDatabaseTable: true,
   schema: { tableName: "user_sessions" }
-}, db);
+});
 
 app.set("trust proxy", 1);
-app.use(session({
+const sessionMiddleware = session({
   store: sessionStore,
   secret: process.env.SESSION_SECRET,
   resave: false,
@@ -51,7 +58,18 @@ app.use(session({
     path: "/"
   },
   name: "taskmanager.sid"
-}));
+});
+
+// Wait until express-mysql-session has created/checked its table before serving requests.
+const sessionStoreReady = sessionStore.onReady();
+app.use((req, res, next) => {
+  sessionStoreReady
+    .then(() => sessionMiddleware(req, res, next))
+    .catch((error) => {
+      console.error("Session store is unavailable:", error);
+      if (!res.headersSent) res.status(503).json({ error: "Session storage is temporarily unavailable" });
+    });
+});
 
 db.getConnection((err, connection) => {
   if (err) {
