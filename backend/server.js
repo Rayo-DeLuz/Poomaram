@@ -1,7 +1,6 @@
 require('dotenv').config();
 const express = require("express");
 const mysql = require("mysql2");
-const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const bcrypt = require("bcrypt");
@@ -12,24 +11,6 @@ const { put } = require("@vercel/blob");
 const app = express();
 
 // ================= TELEGRAM NOTIFIER CONFIGURATION =================
-const TELEGRAM_NOTIFIER_URL = process.env.TELEGRAM_NOTIFIER_URL || 'http://127.0.0.1:3001'
-const ENABLE_TELEGRAM = process.env.ENABLE_TELEGRAM !== 'false'; // Enabled by default
-
-// CORS configuration to allow credentials
-app.use(cors({
-  origin: function(origin, callback) {
-    // Allow requests with no origin (like mobile apps or curl requests)
-    if (!origin) return callback(null, true);
-    
-    // Allow all origins in development
-    callback(null, true);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  exposedHeaders: ['set-cookie']
-}));
-
 // Vercel instances are ephemeral: keep request bodies small and store sessions in MySQL.
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ limit: "1mb", extended: true }));
