@@ -133,7 +133,7 @@ This branch adds a Vercel deployment path while retaining the existing Amazon Li
    - `BOOTSTRAP_ADMIN_SECRET` — temporary, high-entropy setup secret
    - `SUPABASE_STORAGE_BUCKET=poomaram-uploads`
    - Optional: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
-   - Keep `PUBLIC_REGISTRATION_ENABLED=false`.
+   - Keep `PUBLIC_REGISTRATION_ENABLED=false` for a private household app. To create additional roommate accounts, temporarily set it to `true`, redeploy, use the Register tab, then set it back to `false` and redeploy. While enabled, anyone who can reach the site can register.
 7. Deploy. Open `/setup.html`, enter the temporary bootstrap secret, and create the first administrator. The endpoint refuses to create an administrator if a user already exists.
 8. After the administrator is created, remove `BOOTSTRAP_ADMIN_SECRET` from Vercel Environment Variables and redeploy. Sign in at `/login.html`.
 
