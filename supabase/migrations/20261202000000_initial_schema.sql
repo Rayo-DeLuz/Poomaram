@@ -123,3 +123,17 @@ create index if not exists idx_roommates_user_id on public.roommates(user_id);
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('poomaram-uploads', 'poomaram-uploads', true, 3145728, array['image/jpeg','image/png','image/gif','image/webp','image/heic','image/bmp'])
 on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+-- Keep direct browser/API-key access closed. The Express backend uses the
+-- service-role key server-side, which bypasses RLS; never expose that key.
+alter table public.users enable row level security;
+alter table public.tasks enable row level security;
+alter table public.roommates enable row level security;
+alter table public.assignments enable row level security;
+alter table public.expense_groups enable row level security;
+alter table public.expense_group_members enable row level security;
+alter table public.expenses enable row level security;
+alter table public.expense_splits enable row level security;
+alter table public.settlements enable row level security;
+alter table public.activities enable row level security;
+alter table public.waste_bin_entries enable row level security;
