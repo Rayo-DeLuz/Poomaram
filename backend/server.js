@@ -255,7 +255,7 @@ const deleteEntityWithAssignments = (config) => {
 // One-time administrator bootstrap. Requires a high-entropy BOOTSTRAP_ADMIN_SECRET.
 app.post("/api/setup/bootstrap-admin", async (req, res) => {
   const configuredSecret = process.env.BOOTSTRAP_ADMIN_SECRET;
-  const suppliedSecret = (req.get("authorization") || "").replace(/^Bearer\\s+/i, "");
+  const suppliedSecret = (req.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!configuredSecret) return res.status(404).json({ error: "Setup endpoint is disabled" });
   const expected = Buffer.from(configuredSecret);
   const supplied = Buffer.from(suppliedSecret);
@@ -267,7 +267,7 @@ app.post("/api/setup/bootstrap-admin", async (req, res) => {
   if (!username || !email || !password || username.length < 3 || password.length < 12) {
     return res.status(400).json({ error: "Provide a username, valid email and password of at least 12 characters." });
   }
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: "Invalid email address" });
   }
 
