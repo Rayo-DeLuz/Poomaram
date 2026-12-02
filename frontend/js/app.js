@@ -1,3 +1,9 @@
+// Uploaded photos are stored as absolute Vercel Blob URLs; retain compatibility with old local filenames.
+function photoUrl(value) {
+    if (!value) return "";
+    return /^https?:\/\//i.test(value) ? value : `/uploads/${encodeURIComponent(value)}`;
+}
+
 // ===================================
 // Data Storage & State Management
 // ===================================
@@ -88,7 +94,7 @@ class TaskManager {
         if (userDisplayEl && this.currentUser) {
             const roleLabel = this.currentUser.role === 'admin' ? ' (Admin)' : '';
             const avatarHtml = this.currentUser.photo
-                ? `<img src="/uploads/${this.currentUser.photo}" alt="${this.currentUser.username}" class="user-display-avatar">`
+                ? `<img src="${photoUrl(this.currentUser.photo)}" alt="${this.currentUser.username}" class="user-display-avatar">`
                 : '<span class="user-display-icon">👤</span>';
 
             userDisplayEl.innerHTML = `
@@ -822,7 +828,7 @@ class TaskManager {
                 // Show existing photo if available
                 if (roommate.photo) {
                     document.getElementById("roommate-photo-preview").innerHTML =
-                        `<img src="/uploads/${roommate.photo}" style="max-width: 200px; max-height: 200px; margin-top: 10px; border-radius: 8px;">`;
+                        `<img src="${photoUrl(roommate.photo)}" style="max-width: 200px; max-height: 200px; margin-top: 10px; border-radius: 8px;">`;
                 }
             }
         } else {
@@ -953,7 +959,7 @@ class TaskManager {
                     ${assignedName ? `
                         <div class="task-assigned">
                             ${assignedPhoto
-                                ? `<img src="/uploads/${assignedPhoto}" alt="${assignedName}" class="assigned-avatar-small assigned-avatar-image-small">`
+                                ? `<img src="${photoUrl(assignedPhoto)}" alt="${assignedName}" class="assigned-avatar-small assigned-avatar-image-small">`
                                 : `<div class="assigned-avatar-small">${assignedName[0].toUpperCase()}</div>`
                             }
                             <span>Assigned to ${assignedName}${isAssignedToCurrentUser ? ' (You)' : ''}</span>
@@ -967,7 +973,7 @@ class TaskManager {
                             </div>
                             ${assignment.completion_photo ? `
                                 <div class="completion-photo-box">
-                                    <img src="/uploads/${assignment.completion_photo}" alt="Completion photo">
+                                    <img src="${photoUrl(assignment.completion_photo)}" alt="Completion photo">
                                 </div>
                             ` : ''}
                             ${assignment.completion_notes ? `
@@ -1044,7 +1050,7 @@ class TaskManager {
             return `
                 <div class="roommate-card roommate-card-modern">
                     <div class="roommate-avatar roommate-avatar-large">
-                        ${r.photo ? `<img src="/uploads/${r.photo}" alt="${r.name}">` : `<div class="avatar-placeholder avatar-placeholder-large">${r.name[0].toUpperCase()}</div>`}
+                        ${r.photo ? `<img src="${photoUrl(r.photo)}" alt="${r.name}">` : `<div class="avatar-placeholder avatar-placeholder-large">${r.name[0].toUpperCase()}</div>`}
                     </div>
                     <h3 class="roommate-name">${r.name}</h3>
 
@@ -1140,7 +1146,7 @@ class TaskManager {
                 <div class="waste-bin-entry">
                     <div class="waste-bin-entry-avatar">
                         ${entry.roommate_photo
-                            ? `<img src="/uploads/${entry.roommate_photo}" alt="${entry.roommate_name}">`
+                            ? `<img src="${photoUrl(entry.roommate_photo)}" alt="${entry.roommate_name}">`
                             : `<div class="waste-bin-avatar-placeholder">${entry.roommate_name[0].toUpperCase()}</div>`
                         }
                     </div>
@@ -1158,7 +1164,7 @@ class TaskManager {
                 <div class="waste-bin-stat-entry">
                     <div class="waste-bin-entry-avatar">
                         ${roommate.photo
-                            ? `<img src="/uploads/${roommate.photo}" alt="${roommate.name}">`
+                            ? `<img src="${photoUrl(roommate.photo)}" alt="${roommate.name}">`
                             : `<div class="waste-bin-avatar-placeholder">${roommate.name[0].toUpperCase()}</div>`
                         }
                     </div>
@@ -1216,7 +1222,7 @@ class TaskManager {
                                     <div class="waste-bin-reminder-rank">#${index + 1}</div>
                                     <div class="waste-bin-reminder-avatar">
                                         ${roommate.photo
-                                            ? `<img src="/uploads/${roommate.photo}" alt="${roommate.name}">`
+                                            ? `<img src="${photoUrl(roommate.photo)}" alt="${roommate.name}">`
                                             : `<div class="waste-bin-avatar-placeholder">${roommate.name[0].toUpperCase()}</div>`
                                         }
                                     </div>
@@ -1737,7 +1743,7 @@ class TaskManager {
             
             const userInitial = (balance.full_name || balance.username).charAt(0).toUpperCase();
             const userPhoto = balance.photo
-                ? `<img src="/uploads/${balance.photo}" alt="${balance.full_name}" class="balance-user-photo">`
+                ? `<img src="${photoUrl(balance.photo)}" alt="${balance.full_name}" class="balance-user-photo">`
                 : `<div class="balance-user-photo" style="background: #95a5a6; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold;">${userInitial}</div>`;
             
             return `
